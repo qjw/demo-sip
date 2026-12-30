@@ -12,11 +12,13 @@ type Config struct {
 }
 
 type SIPConfig struct {
-	Agent      string `toml:"agent"`
-	ListenAddr string `toml:"listen_addr"`
-	ExternalIP string `toml:"external_ip"`
-	RTPPortMin int    `toml:"rtp_port_min"`
-	RTPPortMax int    `toml:"rtp_port_max"`
+	Agent         string `toml:"agent"`
+	ListenAddr    string `toml:"listen_addr"`
+	ExternalIP    string `toml:"external_ip"`
+	RTPPortMin    int    `toml:"rtp_port_min"`
+	RTPPortMax    int    `toml:"rtp_port_max"`
+	FrontendCodec string `toml:"frontend_codec"`
+	BackendCodec  string `toml:"backend_codec"`
 }
 
 func Load(path string) (*Config, error) {
@@ -39,6 +41,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.SIP.RTPPortMax == 0 {
 		cfg.SIP.RTPPortMax = 20000
+	}
+	if cfg.SIP.FrontendCodec == "" {
+		cfg.SIP.FrontendCodec = "PCMU"
 	}
 
 	return cfg, nil

@@ -7,21 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/godeps/opus"
 	"github.com/pion/rtp"
 )
 
-const (
-	// G.711 PCMU at 8kHz, 20ms frame = 160 samples = 160 bytes
-	pcmuFrameSize = 160
-	// Opus RTP timestamp increment per 20ms frame (WebRTC Opus clock is always 48kHz)
-	opusRTPTimestampIncr = 960
-)
-
-// Bridge handles bidirectional audio between a SIP RTP stream (G.711 PCMU @ 8kHz)
-// and a StreamCoreAI WebRTC connection (Opus). The Opus encoder/decoder operate
-// at 8kHz to match the SIP audio natively — Opus's internal SILK codec handles
-// narrowband speech optimally without external resampling.
+// Bridge handles bidirectional audio between a SIP RTP stream (via FrontendCodec)
+// and a backend stream (via BackendCodec).
 type Bridge struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -30,53 +20,46 @@ type Bridge struct {
 	rtpConn    *net.UDPConn
 	remoteAddr *net.UDPAddr
 
-	// Opus codecs
-	opusEncoder *opus.Encoder
-	opusDecoder *opus.Decoder
+	// Codecs
+	frontend FrontendCodec
+	backend  BackendCodec
 
-	// RTP state for SIP→StreamCoreAI direction
+	// RTP state for SIP→Backend direction
 	vaSeqNum    uint16
 	vaTimestamp uint32
 
-	// RTP state for StreamCoreAI→SIP direction
+	// RTP state for Backend→SIP direction
 	sipSeqNum    uint16
 	sipTimestamp uint32
 
-	// Echo channel for loopback testing (SIP→SIP)
-	echoCh chan *rtp.Packet
+	// Echo channel for loopback testing (binary backend data)
+	echoCh chan []byte
 
 	mu sync.Mutex
 }
 
-// NewBridge creates a bridge between a SIP RTP connection and a StreamCoreAI WebRTC connection.
+// NewBridge creates a bridge between a SIP RTP connection and a backend codec.
 func NewBridge(
 	ctx context.Context,
 	rtpConn *net.UDPConn,
 	remoteAddr *net.UDPAddr,
+	frontend FrontendCodec,
+	backend BackendCodec,
 ) (*Bridge, error) {
-	enc, err := opus.NewEncoder(8000, 1, opus.AppVoIP)
-	if err != nil {
-		return nil, err
-	}
-	if err := enc.SetBitrate(24000); err != nil {
-		return nil, err
-	}
-
-	dec, err := opus.NewDecoder(8000, 1)
-	if err != nil {
-		return nil, err
+	if frontend == nil || backend == nil {
+		panic("frontend == nil || backend == nil")
 	}
 
 	bCtx, cancel := context.WithCancel(ctx)
 
 	return &Bridge{
-		ctx:         bCtx,
-		cancel:      cancel,
-		rtpConn:     rtpConn,
-		remoteAddr:  remoteAddr,
-		opusEncoder: enc,
-		opusDecoder: dec,
-		echoCh:      make(chan *rtp.Packet, 100),
+		ctx:        bCtx,
+		cancel:     cancel,
+		rtpConn:    rtpConn,
+		remoteAddr: remoteAddr,
+		frontend:   frontend,
+		backend:    backend,
+		echoCh:     make(chan []byte, 100),
 	}, nil
 }
 
@@ -115,20 +98,17 @@ func (b *Bridge) sendInitialSilence() {
 		return
 	}
 
-	// PCMU silence = 0xFF (digital silence in μ-law)
-	silencePayload := make([]byte, pcmuFrameSize)
-	for i := range silencePayload {
-		silencePayload[i] = 0xFF
-	}
+	frameSize := b.frontend.FrameSize()
+	silencePayload := b.frontend.SilencePayload()
 
-	log.Printf("[bridge] sending %d initial silence frames to %s", 10, addr)
+	log.Printf("[bridge] sending %d initial silence frames (%s) to %s", 10, b.frontend.Name(), addr)
 	for i := 0; i < 10; i++ {
 		b.sipSeqNum++
-		b.sipTimestamp += uint32(pcmuFrameSize)
+		b.sipTimestamp += b.frontend.TimestampIncr(frameSize)
 		pkt := &rtp.Packet{
 			Header: rtp.Header{
 				Version:        2,
-				PayloadType:    0, // PCMU
+				PayloadType:    b.frontend.PayloadType(),
 				SequenceNumber: b.sipSeqNum,
 				Timestamp:      b.sipTimestamp,
 				SSRC:           0xCAFEBABE,
@@ -195,41 +175,25 @@ func (b *Bridge) recvFromSipClient() {
 			log.Printf("[bridge] SIP→VA: %d RTP packets received, %d Opus frames sent", rtpReadCount, opusWriteCount)
 		}
 
-		// Decode G.711 μ-law to PCM16 at 8kHz
-		pcm8k := DecodePCMU(pkt.Payload)
+		// Decode frontend RTP payload to PCM16 at 8kHz
+		pcm8k := b.frontend.Decode(pkt.Payload)
 		sampleBuf = append(sampleBuf, pcm8k...)
 
-		// Process in 20ms frames (160 samples at 8kHz)
-		for len(sampleBuf) >= pcmuFrameSize {
-			frame8k := sampleBuf[:pcmuFrameSize]
-			sampleBuf = sampleBuf[pcmuFrameSize:]
+		// Process in 20ms frames
+		frameSize := b.frontend.FrameSize()
+		for len(sampleBuf) >= frameSize {
+			frame8k := sampleBuf[:frameSize]
+			sampleBuf = sampleBuf[frameSize:]
 
-			// Encode 8kHz PCM directly to Opus (no resampling needed —
-			// Opus SILK handles narrowband natively)
-			opusBuf := make([]byte, 1024)
-			n, err := b.opusEncoder.Encode(frame8k, opusBuf)
+			// Encode 8kHz PCM to backend binary format
+			backendData, err := b.backend.Encode(frame8k)
 			if err != nil {
-				log.Printf("[bridge] Opus encode error: %v", err)
+				log.Printf("[bridge] backend encode error: %v", err)
 				continue
 			}
 
-			// Write Opus RTP to StreamCoreAI
-			// (timestamp uses 48kHz clock per WebRTC Opus convention)
-			b.vaSeqNum++
-			b.vaTimestamp += uint32(opusRTPTimestampIncr)
-			rtpPkt := &rtp.Packet{
-				Header: rtp.Header{
-					Version:        2,
-					PayloadType:    111,
-					SequenceNumber: b.vaSeqNum,
-					Timestamp:      b.vaTimestamp,
-					SSRC:           0xDEADBEEF,
-				},
-				Payload: opusBuf[:n],
-			}
-
 			select {
-			case b.echoCh <- rtpPkt:
+			case b.echoCh <- backendData:
 			case <-b.ctx.Done():
 				return
 			default:
@@ -254,46 +218,45 @@ func (b *Bridge) sendToSipClient() {
 	// 	return
 	// }
 
-	pcm8k := make([]int16, pcmuFrameSize)
 	var vaReadCount, sipWriteCount int
 
 	for {
-		var pkt *rtp.Packet
+		var data []byte
 		select {
 		case <-b.ctx.Done():
 			return
-		case pkt = <-b.echoCh:
+		case data = <-b.echoCh:
 		}
 
 		vaReadCount++
 		if vaReadCount == 1 {
-			log.Printf("[bridge] VA→SIP: first packet from echoCh, %d bytes", len(pkt.Payload))
+			log.Printf("[bridge] VA→SIP: first packet from echoCh, %d bytes", len(data))
 		} else if vaReadCount%500 == 0 {
 			log.Printf("[bridge] VA→SIP: %d packets received, %d RTP packets sent to SIP", vaReadCount, sipWriteCount)
 		}
 
-		// Decode Opus to PCM16 at 8kHz (Opus handles internal downsampling)
-		nSamples, err := b.opusDecoder.Decode(pkt.Payload, pcm8k)
+		// Decode backend binary data to PCM16 at 8kHz
+		pcm8k, err := b.backend.Decode(data)
 		if err != nil {
-			log.Printf("[bridge] Opus decode error: %v", err)
+			log.Printf("[bridge] backend decode error: %v", err)
 			continue
 		}
 
-		// Encode to G.711 μ-law (already at 8kHz, no resampling needed)
-		pcmuData := EncodePCMU(pcm8k[:nSamples])
+		// Encode to frontend SIP format
+		sipPayload := b.frontend.Encode(pcm8k)
 
 		// Send RTP to SIP peer
 		b.sipSeqNum++
-		b.sipTimestamp += uint32(nSamples)
+		b.sipTimestamp += b.frontend.TimestampIncr(len(pcm8k))
 		sipPkt := &rtp.Packet{
 			Header: rtp.Header{
 				Version:        2,
-				PayloadType:    0, // PCMU
+				PayloadType:    b.frontend.PayloadType(),
 				SequenceNumber: b.sipSeqNum,
 				Timestamp:      b.sipTimestamp,
 				SSRC:           0xCAFEBABE,
 			},
-			Payload: pcmuData,
+			Payload: sipPayload,
 		}
 
 		raw, err := sipPkt.Marshal()

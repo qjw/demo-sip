@@ -182,8 +182,13 @@ func (m *Manager) CreateCall(ctx context.Context, direction Direction, from, to,
 }
 
 // StartBridge creates and starts the audio bridge for a call.
-// Must be called after the SIP SDP exchange so remoteAddr is known.
-func (m *Manager) StartBridge(callID string, remoteAddr *net.UDPAddr) error {
+// Must be called after the SIP SDP exchange so remoteAddr and codecs are known.
+func (m *Manager) StartBridge(
+	callID string,
+	remoteAddr *net.UDPAddr,
+	frontend FrontendCodec,
+	backend BackendCodec,
+) error {
 	m.mu.RLock()
 	call, ok := m.calls[callID]
 	m.mu.RUnlock()
@@ -200,6 +205,8 @@ func (m *Manager) StartBridge(callID string, remoteAddr *net.UDPAddr) error {
 		call.ctx,
 		call.rtpConn,
 		remoteAddr,
+		frontend,
+		backend,
 	)
 	if err != nil {
 		return fmt.Errorf("create bridge: %w", err)

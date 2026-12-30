@@ -45,6 +45,10 @@ func NewSipServer(cfg *Config, callMgr *call.Manager) (*Server, error) {
 		cfg.SIP.Agent = "CommonSip/1.0"
 	}
 
+	if cfg.SIP.FrontendCodec == "" {
+		cfg.SIP.FrontendCodec = "PCMU"
+	}
+
 	externalIP := cfg.SIP.ExternalIP
 	if externalIP == "" {
 		ip, err := detectExternalIP()
@@ -142,12 +146,12 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 		log.Printf("[sip] failed to send 180: %v", err)
 	}
 
-	// Parse the incoming SDP to extract remote RTP address
-	remoteIP, remotePort, err := parseSDPConnection(string(req.Body()))
+	// Parse the incoming SDP to extract remote RTP address and negotiate codec
+	remoteIP, remotePort, codec, err := parseSDPConnection(string(req.Body()), s.cfg.SIP.FrontendCodec)
 	if err != nil {
-		log.Printf("[sip] failed to parse SDP: %v", err)
-		res400 := sip.NewResponseFromRequest(req, 400, "Bad SDP", nil)
-		tx.Respond(res400)
+		log.Printf("[sip] failed to negotiate SDP: %v", err)
+		res488 := sip.NewResponseFromRequest(req, 488, "Not Acceptable Here", nil)
+		tx.Respond(res488)
 		return
 	}
 	remoteAddr := &net.UDPAddr{IP: net.ParseIP(remoteIP), Port: remotePort}
@@ -162,7 +166,7 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 	}
 
 	// Build our SDP answer
-	sdpAnswer := s.buildSDP(c)
+	sdpAnswer := s.buildSDP(c, codec)
 
 	// Send 200 OK with SDP
 	res200 := sip.NewResponseFromRequest(req, 200, "OK", []byte(sdpAnswer))
@@ -183,8 +187,15 @@ func (s *Server) handleInvite(req *sip.Request, tx sip.ServerTransaction) {
 	s.sipDialogs[c.ID] = &sipDialog{callIDHeader: callIDVal}
 	s.mu.Unlock()
 
+	backendCodec, err := call.NewBackendCodec(s.cfg.SIP.BackendCodec)
+	if err != nil {
+		log.Printf("[sip] invalid backend codec: %v", err)
+		s.callMgr.Hangup(c.ID)
+		return
+	}
+
 	// Start the audio bridge
-	if err := s.callMgr.StartBridge(c.ID, remoteAddr); err != nil {
+	if err := s.callMgr.StartBridge(c.ID, remoteAddr, codec, backendCodec); err != nil {
 		log.Printf("[sip] failed to start bridge: %v", err)
 		s.callMgr.Hangup(c.ID)
 		return
@@ -219,11 +230,11 @@ func (s *Server) handleReInvite(req *sip.Request, tx sip.ServerTransaction, call
 	}
 
 	// Parse the new SDP
-	remoteIP, remotePort, err := parseSDPConnection(string(req.Body()))
+	remoteIP, remotePort, codec, err := parseSDPConnection(string(req.Body()), s.cfg.SIP.FrontendCodec)
 	if err != nil {
-		log.Printf("[sip] failed to parse re-INVITE SDP: %v", err)
-		res400 := sip.NewResponseFromRequest(req, 400, "Bad SDP", nil)
-		tx.Respond(res400)
+		log.Printf("[sip] failed to negotiate re-INVITE SDP: %v", err)
+		res488 := sip.NewResponseFromRequest(req, 488, "Not Acceptable Here", nil)
+		tx.Respond(res488)
 		return
 	}
 	newAddr := &net.UDPAddr{IP: net.ParseIP(remoteIP), Port: remotePort}
@@ -240,7 +251,7 @@ func (s *Server) handleReInvite(req *sip.Request, tx sip.ServerTransaction, call
 		return
 	}
 
-	sdpAnswer := s.buildSDP(c)
+	sdpAnswer := s.buildSDP(c, codec)
 	res200 := sip.NewResponseFromRequest(req, 200, "OK", []byte(sdpAnswer))
 	res200.AppendHeader(sip.NewHeader("Content-Type", "application/sdp"))
 	if err := tx.Respond(res200); err != nil {
@@ -382,7 +393,7 @@ func (s *Server) handleOutboundDialog(c *call.Call, sess *sipgo.DialogClientSess
 
 	// Parse SDP from 200 OK
 	res := sess.InviteResponse
-	remoteIP, remotePort, err := parseSDPConnection(string(res.Body()))
+	remoteIP, remotePort, codec, err := parseSDPConnection(string(res.Body()), s.cfg.SIP.FrontendCodec)
 	if err != nil {
 		log.Printf("[sip] failed to parse answer SDP: %v", err)
 		s.callMgr.Hangup(c.ID)
@@ -399,32 +410,48 @@ func (s *Server) handleOutboundDialog(c *call.Call, sess *sipgo.DialogClientSess
 	s.sipDialogs[c.ID] = &sipDialog{callIDHeader: callIDVal}
 	s.mu.Unlock()
 
+	backendCodec, err := call.NewBackendCodec(s.cfg.SIP.BackendCodec)
+	if err != nil {
+		log.Printf("[sip] invalid backend codec: %v", err)
+		s.callMgr.Hangup(c.ID)
+		return
+	}
+
 	// Start bridge
-	if err := s.callMgr.StartBridge(c.ID, remoteAddr); err != nil {
+	if err := s.callMgr.StartBridge(c.ID, remoteAddr, codec, backendCodec); err != nil {
 		log.Printf("[sip] failed to start bridge: %v", err)
 		s.callMgr.Hangup(c.ID)
 	}
 }
 
-// buildSDP generates an SDP body advertising PCMU audio on our RTP port.
-func (s *Server) buildSDP(c *call.Call) string {
+// buildSDP generates an SDP body advertising the negotiated codec on our RTP port.
+func (s *Server) buildSDP(c *call.Call, codec call.FrontendCodec) string {
 	port := c.RTPPort()
+	pt := codec.PayloadType()
 
 	return fmt.Sprintf("v=0\r\n"+
 		"o=streamcoreai 0 0 IN IP4 %s\r\n"+
 		"s=StreamCoreAI SIP\r\n"+
 		"c=IN IP4 %s\r\n"+
 		"t=0 0\r\n"+
-		"m=audio %d RTP/AVP 0\r\n"+
-		"a=rtpmap:0 PCMU/8000\r\n"+
+		"m=audio %d RTP/AVP %d\r\n"+
+		"a=rtpmap:%d %s\r\n"+
 		"a=ptime:20\r\n"+
 		"a=sendrecv\r\n",
-		s.externalIP, s.externalIP, port)
+		s.externalIP, s.externalIP, port, pt, pt, codec.Rtpmap())
 }
 
-// parseSDPConnection extracts the connection IP and audio port from an SDP body.
-func parseSDPConnection(sdp string) (ip string, port int, err error) {
+// parseSDPConnection extracts the connection IP, audio port, and verifies the configured FrontendCodec is offered in the SDP.
+func parseSDPConnection(sdp string, frontendCodec string) (ip string, port int, codec call.FrontendCodec, err error) {
+	expectedCodec, err := call.NewFrontendCodec(frontendCodec)
+	if err != nil {
+		return "", 0, nil, err
+	}
+
 	lines := strings.Split(sdp, "\n")
+	var offeredPTs []string
+	rtpmapPT := ""
+	expectedName := strings.ToLower(expectedCodec.Name())
 
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -439,19 +466,56 @@ func parseSDPConnection(sdp string) (ip string, port int, err error) {
 			if len(parts) >= 2 {
 				port, err = strconv.Atoi(parts[1])
 				if err != nil {
-					return "", 0, fmt.Errorf("parse audio port: %w", err)
+					return "", 0, nil, fmt.Errorf("parse audio port: %w", err)
+				}
+			}
+			if len(parts) >= 4 {
+				offeredPTs = parts[3:]
+			}
+		}
+		if strings.HasPrefix(line, "a=rtpmap:") {
+			// e.g. a=rtpmap:96 opus/48000/2
+			rest := strings.TrimPrefix(line, "a=rtpmap:")
+			parts := strings.Fields(rest)
+			if len(parts) >= 2 {
+				codecName := strings.ToLower(strings.SplitN(parts[1], "/", 2)[0])
+				if codecName == expectedName {
+					rtpmapPT = parts[0]
 				}
 			}
 		}
 	}
 
 	if ip == "" {
-		return "", 0, fmt.Errorf("no c= line found in SDP")
+		return "", 0, nil, fmt.Errorf("no c= line found in SDP")
 	}
 	if port == 0 {
-		return "", 0, fmt.Errorf("no m=audio line found in SDP")
+		return "", 0, nil, fmt.Errorf("no m=audio line found in SDP")
 	}
-	return ip, port, nil
+
+	targetPT := rtpmapPT
+	if targetPT == "" && expectedName != "opus" {
+		targetPT = strconv.Itoa(int(expectedCodec.PayloadType()))
+	}
+
+	if targetPT != "" {
+		for _, ptStr := range offeredPTs {
+			if ptStr == targetPT {
+				if opusCodec, ok := expectedCodec.(*call.OpusFrontendCodec); ok {
+					if pt, convErr := strconv.Atoi(targetPT); convErr == nil && pt >= 0 && pt <= 127 {
+						opusCodec.SetPayloadType(uint8(pt))
+					}
+				}
+				codec = expectedCodec
+				break
+			}
+		}
+	}
+
+	if codec == nil {
+		return "", 0, nil, fmt.Errorf("configured codec %s not offered in SDP", expectedCodec.Name())
+	}
+	return ip, port, codec, nil
 }
 
 // detectExternalIP returns the local machine's preferred outbound IP.

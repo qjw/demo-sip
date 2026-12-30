@@ -13,9 +13,11 @@ import (
 func main() {
 	ctx := context.Background()
 	sipConfig := &SIPConfig{
-		ListenAddr: "0.0.0.0:5060",
-		RTPPortMin: 16000,
-		RTPPortMax: 16010,
+		ListenAddr:    "0.0.0.0:5060",
+		RTPPortMin:    16000,
+		RTPPortMax:    16010,
+		FrontendCodec: "OPUS",
+		BackendCodec:  "PCM16",
 	}
 	cfg := &Config{SIP: sipConfig}
 	// Create call manager
