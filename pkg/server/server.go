@@ -29,10 +29,11 @@ type Server struct {
 	dc         *sipgo.DialogClientCache
 	externalIP string
 
-	// Track SIP dialogs for BYE handling and dynamic REGISTER nonces
-	mu         sync.Mutex
-	sipDialogs map[string]*sipDialog // internal callID -> dialog state
-	nonces     map[string]time.Time  // nonce -> expiration time
+	// Track SIP dialogs for BYE handling, dynamic REGISTER nonces, and registered contacts
+	mu              sync.Mutex
+	sipDialogs      map[string]*sipDialog // internal callID -> dialog state
+	nonces          map[string]time.Time  // nonce -> expiration time
+	registeredUsers map[string]sip.Uri    // username -> Contact URI
 }
 
 // sipDialog tracks SIP dialog state for sending BYE.
@@ -94,8 +95,9 @@ func NewSipServer(cfg *config.Config, callMgr *call.Manager) (*Server, error) {
 		client:     cl,
 		dc:         dc,
 		externalIP: externalIP,
-		sipDialogs: make(map[string]*sipDialog),
-		nonces:     make(map[string]time.Time),
+		sipDialogs:      make(map[string]*sipDialog),
+		nonces:          make(map[string]time.Time),
+		registeredUsers: make(map[string]sip.Uri),
 	}
 
 	srv.OnRegister(s.handleRegister)
@@ -180,8 +182,15 @@ func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
 	}
 
 	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
-	if contact := req.GetHeader("Contact"); contact != nil {
+	if contact := req.Contact(); contact != nil {
 		res.AppendHeader(contact)
+		s.mu.Lock()
+		addr := contact.Address
+		if addr.User == "" {
+			addr.User = cred.Username
+		}
+		s.registeredUsers[cred.Username] = addr
+		s.mu.Unlock()
 	}
 	res.AppendHeader(sip.NewHeader("Expires", strconv.Itoa(expires)))
 	if err := tx.Respond(res); err != nil {
@@ -451,52 +460,41 @@ func (s *Server) handleCancel(req *sip.Request, tx sip.ServerTransaction) {
 	tx.Respond(res200)
 }
 
-// MakeCall initiates an outgoing SIP call via the specified provider.
-// func (s *Server) MakeCall(ctx context.Context, to, providerName string) (*call.Call, error) {
-// 	prov, err := s.providers.Get(providerName)
-// 	if err != nil {
-// 		return nil, err
-// 	}
+// MakeCall initiates an outgoing SIP call to a registered user.
+func (s *Server) MakeCall(ctx context.Context, to string) (*call.Call, error) {
+	s.mu.Lock()
+	recipientURI, ok := s.registeredUsers[to]
+	s.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("user %q is not registered", to)
+	}
 
-// 	callerID := prov.CallerID()
+	codec, err := call.NewFrontendCodec(s.cfg.SIP.FrontendCodec)
+	if err != nil {
+		return nil, fmt.Errorf("frontend codec: %w", err)
+	}
 
-// 	// Create the call (connects to StreamCoreAI)
-// 	c, err := s.callMgr.CreateCall(ctx, call.Outbound, callerID, to, providerName)
-// 	if err != nil {
-// 		return nil, fmt.Errorf("create call: %w", err)
-// 	}
+	c, err := s.callMgr.CreateCall(ctx, call.Outbound, "server", to, "outbound")
+	if err != nil {
+		return nil, fmt.Errorf("create call: %w", err)
+	}
 
-// 	// Build SDP offer
-// 	sdpOffer := s.buildSDP(c)
+	sdpOffer := s.buildSDP(c, codec)
 
-// 	// Construct SIP INVITE using Dialog Client
-// 	host := prov.OutboundHost()
-// 	uriHost, uriPort := host, 5060
-// 	if h, p, err := net.SplitHostPort(host); err == nil {
-// 		uriHost = h
-// 		fmt.Sscanf(p, "%d", &uriPort)
-// 	}
-// 	recipientURI := sip.Uri{
-// 		User: to,
-// 		Host: uriHost,
-// 		Port: uriPort,
-// 	}
+	log.Printf("[sip] sending INVITE to sip:%s@%s:%d", recipientURI.User, recipientURI.Host, recipientURI.Port)
 
-// 	log.Printf("[sip] sending INVITE to sip:%s@%s via %s", to, host, providerName)
+	sess, err := s.dc.Invite(ctx, recipientURI, []byte(sdpOffer),
+		sip.NewHeader("Content-Type", "application/sdp"),
+	)
+	if err != nil {
+		s.callMgr.Hangup(c.ID)
+		return nil, fmt.Errorf("send INVITE: %w", err)
+	}
 
-// 	sess, err := s.dc.Invite(ctx, recipientURI, []byte(sdpOffer),
-// 		sip.NewHeader("Content-Type", "application/sdp"),
-// 	)
-// 	if err != nil {
-// 		s.callMgr.Hangup(c.ID)
-// 		return nil, fmt.Errorf("send INVITE: %w", err)
-// 	}
+	go s.handleOutboundDialog(c, sess)
 
-// 	// Handle dialog in background
-// 	go s.handleOutboundDialog(c, sess)
-
-// 	return c, nil
-// }
+	return c, nil
+}
 
 // handleOutboundDialog processes the SIP dialog for an outgoing call.
 func (s *Server) handleOutboundDialog(c *call.Call, sess *sipgo.DialogClientSession) {
