@@ -1,0 +1,112 @@
+14:22:22.112835 enx3cab722f0b7a In  IP 192.168.105.7.53730 > 192.168.101.74.5060: SIP: MESSAGE sip:1001@192.168.101.74 SIP/2.0
+E...b.@.?.....i...eJ......i.MESSAGE sip:1001@192.168.101.74 SIP/2.0
+Via: SIP/2.0/UDP 192.168.105.7:53730;branch=z9hG4bK.qUTWveAoO;rport
+From: <sip:user@192.168.101.74>;tag=a19-bvt6B
+To: sip:1001@192.168.101.74
+CSeq: 20 MESSAGE
+Call-ID: R7sHc1oyNq
+Max-Forwards: 70
+Supported: outbound
+Date: Wed, 30 Dec 2026 06:22:22 GMT
+Content-Type: application/im-iscomposing+xml
+Content-Length: 207
+Priority: non-urgent
+Expires: 0
+User-Agent: LinphoneAndroid/6.2.11 (Redmi Turbo 3) LinphoneSDK/5.5.45 (tags/5.5.45^0)
+
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?><isComposing xmlns="urn:ietf:params:xml:ns:im-iscomposing"><state>active</state><contenttype>text/plain</contenttype><refresh>60</refresh></isComposing>
+
+
+
+14:22:22.113312 enx3cab722f0b7a Out IP 192.168.101.74.5060 > 192.168.105.7.53730: SIP: SIP/2.0 200 OK
+E..An.@.@.{y..eJ..i......-P.SIP/2.0 200 OK
+Via: SIP/2.0/UDP 192.168.105.7:53730;branch=z9hG4bK.qUTWveAoO;rport=53730;received=192.168.105.7
+From: <sip:user@192.168.101.74>;tag=a19-bvt6B
+To: <sip:1001@192.168.101.74>;tag=b8e27573-2fcc-4513-be18-0730b4d6e98a
+Call-ID: R7sHc1oyNq
+CSeq: 20 MESSAGE
+Content-Length: 0
+
+
+14:22:24.053292 enx3cab722f0b7a In  IP 192.168.105.7.53730 > 192.168.101.74.5060: SIP: MESSAGE sip:1001@192.168.101.74 SIP/2.0
+E...d,@.?..I..i...eJ......CgMESSAGE sip:1001@192.168.101.74 SIP/2.0
+Via: SIP/2.0/UDP 192.168.105.7:53730;branch=z9hG4bK.aYeG9xkND;rport
+From: <sip:user@192.168.101.74>;tag=nQPG0lBLk
+To: sip:1001@192.168.101.74
+CSeq: 20 MESSAGE
+Call-ID: c9ZOGZoS1O
+Max-Forwards: 70
+Supported: outbound
+Date: Wed, 30 Dec 2026 06:22:24 GMT
+Content-Type: text/plain
+Content-Length: 6
+User-Agent: LinphoneAndroid/6.2.11 (Redmi Turbo 3) LinphoneSDK/5.5.45 (tags/5.5.45^0)
+
+hhhh'h
+
+
+14:22:24.053784 enx3cab722f0b7a Out IP 192.168.101.74.5060 > 192.168.105.7.53730: SIP: SIP/2.0 200 OK
+E..An.@.@.{o..eJ..i......-TrSIP/2.0 200 OK
+Via: SIP/2.0/UDP 192.168.105.7:53730;branch=z9hG4bK.aYeG9xkND;rport=53730;received=192.168.105.7
+From: <sip:user@192.168.101.74>;tag=nQPG0lBLk
+To: <sip:1001@192.168.101.74>;tag=206c4a8c-fce3-4a2a-be0a-3b2f54414f06
+Call-ID: c9ZOGZoS1O
+CSeq: 20 MESSAGE
+Content-Length: 0
+
+
+14:22:24.054049 enx3cab722f0b7a Out IP 192.168.101.74.5060 > 192.168.105.7.53730: SIP: MESSAGE sip:user@192.168.105.7:53730 SIP/2.0
+E..Jn.@.@.ye..eJ..i......6..MESSAGE sip:user@192.168.105.7:53730 SIP/2.0
+Via: SIP/2.0/UDP 0.0.0.0:5060;branch=z9hG4bK.jktncPQ4feHEpm91
+Call-ID: f5a2220e-1642-4b70-b825-3f843cdddad1
+CSeq: 22508 MESSAGE
+Max-Forwards: 70
+From: "Server" <sip:1001@192.168.101.74>;tag=srv-1798611744053853917
+To: <sip:user@192.168.101.74>
+X-Echo-Loop: 1
+Content-Type: application/vnd.gsma.rcs-ft-http+xml
+Content-Length: 427
+
+<?xml version="1.0" encoding="UTF-8"?>
+<file xmlns="urn:gsma:params:xml:ns:rcs:rcs:fthttp" xmlns:am="urn:gsma:params:xml:ns:rcs:rcs:rram">
+<file-info type="file">
+<file-size>65536</file-size>
+<file-name>PCtm_d9c8750bed0b3c7d089fa7d55720d6cf.png</file-name>
+<content-type>image/png</content-type>
+<data url="https://www.baidu.com/img/PCtm_d9c8750bed0b3c7d089fa7d55720d6cf.png" until="2027-01-06T06:22:24Z"/>
+</file-info>
+</file>
+14:22:24.109837 enx3cab722f0b7a In  IP 192.168.105.7.53730 > 192.168.101.74.5060: SIP: SIP/2.0 200 Ok
+E..:d5@.?.....i...eJ.....&.@SIP/2.0 200 Ok
+Via: SIP/2.0/UDP 0.0.0.0:5060;received=192.168.101.74;branch=z9hG4bK.jktncPQ4feHEpm91
+From: "Server" <sip:1001@192.168.101.74>;tag=srv-1798611744053853917
+To: <sip:user@192.168.101.74>;tag=aStaEXy
+Call-ID: f5a2220e-1642-4b70-b825-3f843cdddad1
+CSeq: 22508 MESSAGE
+
+
+14:22:25.134342 enx3cab722f0b7a In  IP 192.168.105.7.53730 > 192.168.101.74.5060: SIP: MESSAGE sip:1001@192.168.101.74 SIP/2.0
+E...dH@.?..2..i...eJ......JDMESSAGE sip:1001@192.168.101.74 SIP/2.0
+Via: SIP/2.0/UDP 192.168.105.7:53730;branch=z9hG4bK.yyFUtSBz5;rport
+From: <sip:user@192.168.101.74>;tag=xGSsQjk47
+To: sip:1001@192.168.101.74
+CSeq: 20 MESSAGE
+Call-ID: o44m12lAPk
+Max-Forwards: 70
+Supported: outbound
+Date: Wed, 30 Dec 2026 06:22:25 GMT
+Content-Encoding: deflate
+Content-Type: message/imdn+xml
+Content-Length: 200
+Priority: non-urgent
+User-Agent: LinphoneAndroid/6.2.11 (Redmi Turbo 3) LinphoneSDK/5.5.45 (tags/5.5.45^0)
+
+x.u..n. .D..q....Z..[. ..F....,.!U..%.F..:o.4...../.K.<...HA.d.|.....&)J..a.L..,.....ES......TW{.{H...r.....Q).J*._.....n.@..w....T.NC. b...?..P..D.........-......vH[l/.........x...{yaB.....?.~..?..^.
+14:22:25.134842 enx3cab722f0b7a Out IP 192.168.101.74.5060 > 192.168.105.7.53730: SIP: SIP/2.0 200 OK
+E..Ar8@.@.w...eJ..i......-..SIP/2.0 200 OK
+Via: SIP/2.0/UDP 192.168.105.7:53730;branch=z9hG4bK.yyFUtSBz5;rport=53730;received=192.168.105.7
+From: <sip:user@192.168.101.74>;tag=xGSsQjk47
+To: <sip:1001@192.168.101.74>;tag=d72082a8-7881-4ca6-a18a-22a36e50343f
+Call-ID: o44m12lAPk
+CSeq: 20 MESSAGE
+Content-Length: 0
