@@ -15,6 +15,7 @@ import (
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
 	"github.com/icholy/digest"
+	"github.com/pion/sdp/v3"
 	"github.com/qjw/demo-sip/pkg/call"
 	"github.com/qjw/demo-sip/pkg/config"
 )
@@ -553,70 +554,103 @@ func (s *Server) handleOutboundDialog(c *call.Call, sess *sipgo.DialogClientSess
 // buildSDP generates an SDP body advertising the negotiated codec on our RTP port.
 func (s *Server) buildSDP(c *call.Call, codec call.FrontendCodec) string {
 	port := c.RTPPort()
-	pt := codec.PayloadType()
+	pt := strconv.Itoa(int(codec.PayloadType()))
 
-	return fmt.Sprintf("v=0\r\n"+
-		"o=streamcoreai 0 0 IN IP4 %s\r\n"+
-		"s=StreamCoreAI SIP\r\n"+
-		"c=IN IP4 %s\r\n"+
-		"t=0 0\r\n"+
-		"m=audio %d RTP/AVP %d\r\n"+
-		"a=rtpmap:%d %s\r\n"+
-		"a=ptime:20\r\n"+
-		"a=sendrecv\r\n",
-		s.externalIP, s.externalIP, port, pt, pt, codec.Rtpmap())
+	sd := &sdp.SessionDescription{
+		Version: 0,
+		Origin: sdp.Origin{
+			Username:       "streamcoreai",
+			SessionID:      0,
+			SessionVersion: 0,
+			NetworkType:    "IN",
+			AddressType:    "IP4",
+			UnicastAddress: s.externalIP,
+		},
+		SessionName: "StreamCoreAI SIP",
+		ConnectionInformation: &sdp.ConnectionInformation{
+			NetworkType: "IN",
+			AddressType: "IP4",
+			Address:     &sdp.Address{Address: s.externalIP},
+		},
+		TimeDescriptions: []sdp.TimeDescription{{}},
+		MediaDescriptions: []*sdp.MediaDescription{
+			{
+				MediaName: sdp.MediaName{
+					Media:   "audio",
+					Port:    sdp.RangedPort{Value: port},
+					Protos:  []string{"RTP", "AVP"},
+					Formats: []string{pt},
+				},
+				Attributes: []sdp.Attribute{
+					{Key: "rtpmap", Value: fmt.Sprintf("%s %s", pt, codec.Rtpmap())},
+					{Key: "ptime", Value: "20"},
+					{Key: "sendrecv"},
+				},
+			},
+		},
+	}
+
+	raw, err := sd.Marshal()
+	if err != nil {
+		log.Printf("[sip] failed to marshal SDP: %v", err)
+		return ""
+	}
+	return string(raw)
 }
 
 // parseSDPConnection extracts the connection IP, audio port, and verifies the configured FrontendCodec is offered in the SDP.
-func parseSDPConnection(sdp string, frontendCodec string) (ip string, port int, codec call.FrontendCodec, err error) {
+func parseSDPConnection(rawSDP string, frontendCodec string) (ip string, port int, codec call.FrontendCodec, err error) {
 	expectedCodec, err := call.NewFrontendCodec(frontendCodec)
 	if err != nil {
 		return "", 0, nil, err
 	}
 
-	lines := strings.Split(sdp, "\n")
-	var offeredPTs []string
-	rtpmapPT := ""
-	expectedName := strings.ToLower(expectedCodec.Name())
+	var sd sdp.SessionDescription
+	if err := sd.Unmarshal([]byte(rawSDP)); err != nil {
+		return "", 0, nil, fmt.Errorf("unmarshal SDP: %w", err)
+	}
 
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "c=IN IP4 ") {
-			parts := strings.Fields(line)
-			if len(parts) >= 3 {
-				ip = parts[2]
-			}
+	if sd.ConnectionInformation != nil && sd.ConnectionInformation.Address != nil {
+		ip = sd.ConnectionInformation.Address.Address
+	}
+
+	var audioMedia *sdp.MediaDescription
+	for _, md := range sd.MediaDescriptions {
+		if md.MediaName.Media == "audio" {
+			audioMedia = md
+			break
 		}
-		if strings.HasPrefix(line, "m=audio ") {
-			parts := strings.Fields(line)
-			if len(parts) >= 2 {
-				port, err = strconv.Atoi(parts[1])
-				if err != nil {
-					return "", 0, nil, fmt.Errorf("parse audio port: %w", err)
-				}
-			}
-			if len(parts) >= 4 {
-				offeredPTs = parts[3:]
-			}
-		}
-		if strings.HasPrefix(line, "a=rtpmap:") {
-			// e.g. a=rtpmap:96 opus/48000/2
-			rest := strings.TrimPrefix(line, "a=rtpmap:")
-			parts := strings.Fields(rest)
+	}
+	if audioMedia == nil {
+		return "", 0, nil, fmt.Errorf("no m=audio line found in SDP")
+	}
+
+	if audioMedia.ConnectionInformation != nil && audioMedia.ConnectionInformation.Address != nil {
+		ip = audioMedia.ConnectionInformation.Address.Address
+	}
+	if ip == "" {
+		return "", 0, nil, fmt.Errorf("no c= line found in SDP")
+	}
+
+	port = audioMedia.MediaName.Port.Value
+	if port == 0 {
+		return "", 0, nil, fmt.Errorf("invalid m=audio port in SDP")
+	}
+
+	expectedName := strings.ToLower(expectedCodec.Name())
+	rtpmapPT := ""
+	for _, attr := range audioMedia.Attributes {
+		if attr.Key == "rtpmap" {
+			// e.g. "96 opus/48000/2"
+			parts := strings.Fields(attr.Value)
 			if len(parts) >= 2 {
 				codecName := strings.ToLower(strings.SplitN(parts[1], "/", 2)[0])
 				if codecName == expectedName {
 					rtpmapPT = parts[0]
+					break
 				}
 			}
 		}
-	}
-
-	if ip == "" {
-		return "", 0, nil, fmt.Errorf("no c= line found in SDP")
-	}
-	if port == 0 {
-		return "", 0, nil, fmt.Errorf("no m=audio line found in SDP")
 	}
 
 	targetPT := rtpmapPT
@@ -625,7 +659,7 @@ func parseSDPConnection(sdp string, frontendCodec string) (ip string, port int, 
 	}
 
 	if targetPT != "" {
-		for _, ptStr := range offeredPTs {
+		for _, ptStr := range audioMedia.MediaName.Formats {
 			if ptStr == targetPT {
 				if opusCodec, ok := expectedCodec.(*call.OpusFrontendCodec); ok {
 					if pt, convErr := strconv.Atoi(targetPT); convErr == nil && pt >= 0 && pt <= 127 {

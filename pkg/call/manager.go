@@ -103,6 +103,8 @@ type Manager struct {
 	// RTP port allocation
 	portMu   sync.Mutex
 	nextPort int
+
+	mediaBackendFactory func() (MediaBackend, error)
 }
 
 func NewManager(minPort, maxPort int) *Manager {
@@ -142,6 +144,14 @@ func (m *Manager) allocateRTPPort() (*net.UDPConn, int, error) {
 		return conn, port, nil
 	}
 	return nil, 0, fmt.Errorf("no available RTP ports in range %d-%d", m.rtpPortMin, m.rtpPortMax)
+}
+
+// SetMediaBackendFactory sets an optional factory for creating a MediaBackend per call.
+// If not set, Bridge defaults to ChannelBackend.
+func (m *Manager) SetMediaBackendFactory(fn func() (MediaBackend, error)) {
+	m.mu.Lock()
+	m.mediaBackendFactory = fn
+	m.mu.Unlock()
 }
 
 // CreateCall sets up a new call: allocates RTP port, connects to StreamCoreAI, returns the Call.
@@ -201,12 +211,22 @@ func (m *Manager) StartBridge(
 	call.Status = StatusActive
 	call.mu.Unlock()
 
+	var mb MediaBackend
+	if m.mediaBackendFactory != nil {
+		var err error
+		mb, err = m.mediaBackendFactory()
+		if err != nil {
+			return fmt.Errorf("create media backend: %w", err)
+		}
+	}
+
 	bridge, err := NewBridge(
 		call.ctx,
 		call.rtpConn,
 		remoteAddr,
 		frontend,
 		backend,
+		mb,
 	)
 	if err != nil {
 		return fmt.Errorf("create bridge: %w", err)

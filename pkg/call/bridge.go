@@ -32,8 +32,8 @@ type Bridge struct {
 	sipSeqNum    uint16
 	sipTimestamp uint32
 
-	// Echo channel for loopback testing (binary backend data)
-	echoCh chan []byte
+	// Media backend (channel loopback or malgo audio device)
+	mediaBackend MediaBackend
 
 	mu sync.Mutex
 }
@@ -45,21 +45,29 @@ func NewBridge(
 	remoteAddr *net.UDPAddr,
 	frontend FrontendCodec,
 	backend BackendCodec,
+	mediaBackend ...MediaBackend,
 ) (*Bridge, error) {
 	if frontend == nil || backend == nil {
 		panic("frontend == nil || backend == nil")
 	}
 
+	var mb MediaBackend
+	if len(mediaBackend) > 0 && mediaBackend[0] != nil {
+		mb = mediaBackend[0]
+	} else {
+		mb = NewChannelBackend(100)
+	}
+
 	bCtx, cancel := context.WithCancel(ctx)
 
 	return &Bridge{
-		ctx:        bCtx,
-		cancel:     cancel,
-		rtpConn:    rtpConn,
-		remoteAddr: remoteAddr,
-		frontend:   frontend,
-		backend:    backend,
-		echoCh:     make(chan []byte, 100),
+		ctx:          bCtx,
+		cancel:       cancel,
+		rtpConn:      rtpConn,
+		remoteAddr:   remoteAddr,
+		frontend:     frontend,
+		backend:      backend,
+		mediaBackend: mb,
 	}, nil
 }
 
@@ -124,9 +132,12 @@ func (b *Bridge) sendInitialSilence() {
 	}
 }
 
-// Stop cancels the bridge context.
+// Stop cancels the bridge context and closes the media backend.
 func (b *Bridge) Stop() {
 	b.cancel()
+	if b.mediaBackend != nil {
+		_ = b.mediaBackend.Close()
+	}
 }
 
 // SetRemoteAddr updates the SIP peer's RTP address (e.g. after re-INVITE).
@@ -192,11 +203,8 @@ func (b *Bridge) recvFromSipClient() {
 				continue
 			}
 
-			select {
-			case b.echoCh <- backendData:
-			case <-b.ctx.Done():
+			if err := b.mediaBackend.Send(b.ctx, backendData); err != nil {
 				return
-			default:
 			}
 
 			opusWriteCount++
@@ -221,11 +229,9 @@ func (b *Bridge) sendToSipClient() {
 	var vaReadCount, sipWriteCount int
 
 	for {
-		var data []byte
-		select {
-		case <-b.ctx.Done():
+		data, err := b.mediaBackend.Recv(b.ctx)
+		if err != nil {
 			return
-		case data = <-b.echoCh:
 		}
 
 		vaReadCount++
