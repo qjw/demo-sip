@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"fmt"
@@ -8,7 +8,8 @@ import (
 )
 
 type Config struct {
-	SIP *SIPConfig `toml:"sip"`
+	SIP  *SIPConfig  `toml:"sip"`
+	User *UserConfig `toml:"user"`
 }
 
 type SIPConfig struct {
@@ -19,6 +20,12 @@ type SIPConfig struct {
 	RTPPortMax    int    `toml:"rtp_port_max"`
 	FrontendCodec string `toml:"frontend_codec"`
 	BackendCodec  string `toml:"backend_codec"`
+}
+
+type UserConfig struct {
+	Realm   string            `toml:"realm"`
+	Expires int               `toml:"expires"`
+	Users   map[string]string `toml:"users"`
 }
 
 func Load(path string) (*Config, error) {
@@ -44,6 +51,18 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.SIP.FrontendCodec == "" {
 		cfg.SIP.FrontendCodec = "PCMU"
+	}
+	if cfg.User == nil {
+		cfg.User = &UserConfig{}
+	}
+	if cfg.User.Realm == "" {
+		cfg.User.Realm = "demo-sip"
+	}
+	if cfg.User.Expires == 0 {
+		cfg.User.Expires = 600
+	}
+	if cfg.User.Users == nil {
+		cfg.User.Users = make(map[string]string)
 	}
 
 	return cfg, nil

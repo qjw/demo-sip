@@ -1,7 +1,9 @@
-package main
+package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"net"
@@ -12,12 +14,14 @@ import (
 
 	"github.com/emiago/sipgo"
 	"github.com/emiago/sipgo/sip"
+	"github.com/icholy/digest"
 	"github.com/qjw/demo-sip/pkg/call"
+	"github.com/qjw/demo-sip/pkg/config"
 )
 
 // Server is the SIP server that handles incoming and outgoing calls.
 type Server struct {
-	cfg        *Config
+	cfg        *config.Config
 	callMgr    *call.Manager
 	ua         *sipgo.UserAgent
 	server     *sipgo.Server
@@ -25,9 +29,10 @@ type Server struct {
 	dc         *sipgo.DialogClientCache
 	externalIP string
 
-	// Track SIP dialogs for BYE handling
+	// Track SIP dialogs for BYE handling and dynamic REGISTER nonces
 	mu         sync.Mutex
 	sipDialogs map[string]*sipDialog // internal callID -> dialog state
+	nonces     map[string]time.Time  // nonce -> expiration time
 }
 
 // sipDialog tracks SIP dialog state for sending BYE.
@@ -36,8 +41,8 @@ type sipDialog struct {
 }
 
 // New creates a new SIP server.
-func NewSipServer(cfg *Config, callMgr *call.Manager) (*Server, error) {
-	if cfg == nil || cfg.SIP == nil {
+func NewSipServer(cfg *config.Config, callMgr *call.Manager) (*Server, error) {
+	if cfg == nil || cfg.SIP == nil || cfg.User == nil {
 		panic("empty cfg")
 	}
 
@@ -90,8 +95,10 @@ func NewSipServer(cfg *Config, callMgr *call.Manager) (*Server, error) {
 		dc:         dc,
 		externalIP: externalIP,
 		sipDialogs: make(map[string]*sipDialog),
+		nonces:     make(map[string]time.Time),
 	}
 
+	srv.OnRegister(s.handleRegister)
 	srv.OnInvite(s.handleInvite)
 	srv.OnBye(s.handleBye)
 	srv.OnAck(s.handleAck)
@@ -104,6 +111,127 @@ func NewSipServer(cfg *Config, callMgr *call.Manager) (*Server, error) {
 func (s *Server) ListenAndServe(ctx context.Context) error {
 	log.Printf("[sip] listening on %s (external IP: %s)", s.cfg.SIP.ListenAddr, s.externalIP)
 	return s.server.ListenAndServe(ctx, "udp", s.cfg.SIP.ListenAddr)
+}
+
+// handleRegister processes incoming SIP REGISTER requests with Digest authentication.
+func (s *Server) handleRegister(req *sip.Request, tx sip.ServerTransaction) {
+	realm, expires := "demo-sip", 600
+	var users map[string]string
+	if s.cfg.User != nil {
+		if s.cfg.User.Realm != "" {
+			realm = s.cfg.User.Realm
+		}
+		if s.cfg.User.Expires > 0 {
+			expires = s.cfg.User.Expires
+		}
+		users = s.cfg.User.Users
+	}
+
+	authHdr := req.GetHeader("Authorization")
+	if authHdr == nil {
+		s.respondUnauthorized(req, tx, realm)
+		return
+	}
+
+	cred, err := digest.ParseCredentials(authHdr.Value())
+	if err != nil {
+		log.Printf("[sip] REGISTER parse Authorization failed: %v", err)
+		s.respondUnauthorized(req, tx, realm)
+		return
+	}
+
+	if !s.consumeNonce(cred.Nonce) {
+		log.Printf("[sip] REGISTER invalid or expired nonce for user %s", cred.Username)
+		s.respondUnauthorized(req, tx, realm)
+		return
+	}
+
+	password, ok := users[cred.Username]
+	if !ok || cred.Realm != realm {
+		log.Printf("[sip] REGISTER unknown user %s or realm mismatch", cred.Username)
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 401, "Unauthorized", nil))
+		return
+	}
+
+	var qop []string
+	if cred.QOP != "" {
+		qop = []string{cred.QOP}
+	}
+	expectedCred, err := digest.Digest(
+		&digest.Challenge{
+			Realm:     realm,
+			Nonce:     cred.Nonce,
+			Algorithm: cred.Algorithm,
+			QOP:       qop,
+		},
+		digest.Options{
+			Method:   "REGISTER",
+			URI:      cred.URI,
+			Username: cred.Username,
+			Password: password,
+			Count:    cred.Nc,
+			Cnonce:   cred.Cnonce,
+		},
+	)
+	if err != nil || cred.Response != expectedCred.Response {
+		log.Printf("[sip] REGISTER auth failed for user %s", cred.Username)
+		_ = tx.Respond(sip.NewResponseFromRequest(req, 401, "Unauthorized", nil))
+		return
+	}
+
+	res := sip.NewResponseFromRequest(req, 200, "OK", nil)
+	if contact := req.GetHeader("Contact"); contact != nil {
+		res.AppendHeader(contact)
+	}
+	res.AppendHeader(sip.NewHeader("Expires", strconv.Itoa(expires)))
+	if err := tx.Respond(res); err != nil {
+		log.Printf("[sip] failed to send 200 OK for REGISTER: %v", err)
+		return
+	}
+	log.Printf("[sip] REGISTER succeeded for user %s", cred.Username)
+}
+
+func (s *Server) respondUnauthorized(req *sip.Request, tx sip.ServerTransaction, realm string) {
+	nonce := s.issueNonce()
+	res := sip.NewResponseFromRequest(req, 401, "Unauthorized", nil)
+	chal := &digest.Challenge{
+		Realm:     realm,
+		Nonce:     nonce,
+		Algorithm: "MD5",
+	}
+	res.AppendHeader(sip.NewHeader("WWW-Authenticate", chal.String()))
+	_ = tx.Respond(res)
+}
+
+func (s *Server) issueNonce() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	nonce := hex.EncodeToString(b)
+
+	now := time.Now()
+	s.mu.Lock()
+	for k, exp := range s.nonces {
+		if now.After(exp) {
+			delete(s.nonces, k)
+		}
+	}
+	s.nonces[nonce] = now.Add(5 * time.Minute)
+	s.mu.Unlock()
+	return nonce
+}
+
+func (s *Server) consumeNonce(nonce string) bool {
+	if nonce == "" {
+		return false
+	}
+	now := time.Now()
+	s.mu.Lock()
+	exp, ok := s.nonces[nonce]
+	if ok {
+		delete(s.nonces, nonce)
+	}
+	s.mu.Unlock()
+	return ok && now.Before(exp)
 }
 
 // handleInvite processes incoming SIP INVITE requests.

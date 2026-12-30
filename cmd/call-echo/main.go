@@ -8,23 +8,30 @@ import (
 	"syscall"
 
 	"github.com/qjw/demo-sip/pkg/call"
+	"github.com/qjw/demo-sip/pkg/config"
+	"github.com/qjw/demo-sip/pkg/server"
 )
 
 func main() {
 	ctx := context.Background()
-	sipConfig := &SIPConfig{
+	sipConfig := &config.SIPConfig{
 		ListenAddr:    "0.0.0.0:5060",
 		RTPPortMin:    16000,
 		RTPPortMax:    16010,
 		FrontendCodec: "OPUS",
 		BackendCodec:  "PCM16",
 	}
-	cfg := &Config{SIP: sipConfig}
+	userConfig := &config.UserConfig{
+		Users: map[string]string{
+			"user": "123456",
+		},
+	}
+	cfg := &config.Config{SIP: sipConfig, User: userConfig}
 	// Create call manager
 	callMgr := call.NewManager(sipConfig.RTPPortMin, sipConfig.RTPPortMax)
 
 	// Create SIP server
-	sipSrv, err := NewSipServer(cfg, callMgr)
+	sipSrv, err := server.NewSipServer(cfg, callMgr)
 	if err != nil {
 		log.Fatalf("failed to create SIP server: %v", err)
 	}
