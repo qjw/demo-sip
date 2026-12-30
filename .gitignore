@@ -16,6 +16,7 @@ coverage.xml
 *.coverprofile
 profile.cov
 vendor
+**/__debug_bin*
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
