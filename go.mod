@@ -1,15 +1,18 @@
 module github.com/qjw/demo-sip
 
-go 1.25
+go 1.27.0
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/emiago/sipgo v1.7.5
+	github.com/GetStream/goaec3 v0.1.1
+	github.com/VoiceBlender/rnnoise-go v0.4.0
+	github.com/emiago/sipgo v1.7.6
 	github.com/gen2brain/malgo v0.11.28
 	github.com/godeps/opus v1.0.3
 	github.com/google/uuid v1.6.0
 	github.com/gopxl/beep/v2 v2.1.1
-	github.com/icholy/digest v1.2.0
+	github.com/icholy/digest v1.2.1
+	github.com/pion/ice/v4 v4.4.11
 	github.com/pion/rtp v1.10.6
 	github.com/pion/sdp/v3 v3.0.20
 	github.com/pion/webrtc/v4 v4.2.32
@@ -18,11 +21,9 @@ require (
 
 require (
 	github.com/gobwas/httphead v0.1.0 // indirect
-	github.com/gobwas/pool v0.2.1 // indirect
-	github.com/gobwas/ws v1.3.2 // indirect
+	github.com/gobwas/ws v1.6.1 // indirect
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
-	github.com/pion/ice/v4 v4.4.11 // indirect
 	github.com/pion/interceptor v0.1.53 // indirect
 	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/mdns/v2 v2.2.2 // indirect
@@ -39,6 +40,6 @@ require (
 	golang.org/x/crypto v0.48.0 // indirect
 	golang.org/x/net v0.50.0 // indirect
 	golang.org/x/sync v0.16.0 // indirect
-	golang.org/x/sys v0.41.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 )

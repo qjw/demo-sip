@@ -1,0 +1,10 @@
+{
+    "go.testFlags": [
+        "-v",
+        "-count=1",
+        "-test.timeout=3600s"
+    ],
+    "go.gopath": "~/.gvm/pkgsets/go1.27/global",
+    "go.goroot": "~/.gvm/gos/go1.27",
+    "go.buildTags": "ignore_unitest"
+}
