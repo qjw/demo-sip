@@ -353,7 +353,7 @@ drive = function()
     end
 end
 
-local function on_sip_incoming(from, uri, to, call_id, generation)
+local function on_sip_incoming(from, uri, to, call_id, generation, target_number)
     if find_sip(call_id, generation) then return end
     if recovering or current or pending then
         sys.publish("SIP_FAIL_REQ", recovering and 480 or 486,
@@ -368,7 +368,7 @@ local function on_sip_incoming(from, uri, to, call_id, generation)
     local call = new_call("outgoing")
     call.call_id, call.sip_generation = call_id, generation
     call.sip_state, call.sip_done = "sip_incoming", false
-    call.number = config.target_phone_number
+    call.number = (type(target_number) == "string" and target_number ~= "") and target_number or config.target_phone_number
     call.deadline = now_ms() + WAIT_MS
     pending = call
     logi("SIP 来电", call_id, "目标", call.number)

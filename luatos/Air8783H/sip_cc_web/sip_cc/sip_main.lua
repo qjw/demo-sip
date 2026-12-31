@@ -197,8 +197,15 @@ local function on_sip_event(event, action, data)
             g_call = {call_id = data.call_id, sip_generation = data.sip_generation, direction = "in"}
             set_state(STATE_INCOMING)
             local headers = data.headers or {}
+            for k, v in pairs(headers) do
+                log.info("dbg", "incoming header", k, v)
+            end
+            local target_number = headers["x-original-number"]
+            if type(target_number) == "string" then
+                target_number = target_number:match("^%s*(.-)%s*$")
+            end
             sys.publish("SIP_INCOMING", data.from or "", data.uri or "", headers["to"] or "",
-                g_call.call_id, g_call.sip_generation)
+                g_call.call_id, g_call.sip_generation, target_number)
             return
         end
         if not match_event(data) then return end

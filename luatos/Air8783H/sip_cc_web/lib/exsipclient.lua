@@ -2760,6 +2760,9 @@ local function sip_task(opts)
                     local req_headers = parse_headers(head)
                     log.info("sip", "req", method, "from", rip, remote_port or 0,
                         "call-id", req_headers["call-id"] or "", "cseq", req_headers["cseq"] or "")
+                    if state.debug_sip_response then
+                        log.info("sip", "request raw\r\n" .. proto.redact(head .. "\r\n\r\n" .. (body or "")))
+                    end
                     handle_request_packet(method, req_uri, req_headers, body, rip, remote_port)
                     return
                 end

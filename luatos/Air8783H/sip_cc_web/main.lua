@@ -10,13 +10,13 @@
 PROJECT = "Air8783H_Factory"
 VERSION = "001.000.002"
 -- Set the IoT libfota3 project key before flashing.
-PRODUCT_KEY = "uHcUqI4qv0S9W9flMZFNdjgArJoqYgIk"
+-- PRODUCT_KEY = "uHcUqI4qv0S9W9flMZFNdjgArJoqYgIk"
 
 sys = require "sys"
 sysplus = require "sysplus"
-local aircloud_settings = require "aircloud_settings"
-local config = require "config"
-aircloud_settings.init("8783H", config)
+-- local aircloud_settings = require "aircloud_settings"
+-- local config = require "config"
+-- aircloud_settings.init("8783H", config)
 log.info("main", PROJECT, VERSION)
     -- 初始化硬件看门狗（Air153C，config.WDT_CONFIG 控制是否启用）
 local air153c_wdt = require("air153c_wdt")
@@ -24,6 +24,6 @@ if air153c_wdt and air153c_wdt.init then air153c_wdt.init() end
 
 require "netdrv_device"
 require "sip_cc_app"
-require "aircloud_app"
+-- require "aircloud_app"
 
 sys.run()

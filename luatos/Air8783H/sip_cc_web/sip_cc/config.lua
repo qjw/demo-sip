@@ -11,17 +11,17 @@
 -- G722 使用 16 kHz 媒体 PCM，其余为 8 kHz；接通后媒体启动超时默认 3000 ms。
 -- 网络选择见 netdrv_device.lua；adapter 必须与所选网卡一致。
 local config = {
-    sip_server_addr = "cc.luatos.com",
-    sip_server_port = 8910,
-    sip_domain = "cc.luatos.com", -- 空字符串时使用服务器地址
-    sip_username = hmeta.devid().."0",
+    sip_server_addr = "192.168.100.1",
+    sip_server_port = 25060,
+    sip_domain = "192.168.100.1", -- 空字符串时使用服务器地址
+    sip_username = "1000",
     sip_password = "123456",
-    sip_transport = "udp", -- udp / tcp / tls，tls 需要启用下面的两条注释，并同步烧录 CA 证书
+    sip_transport = "tcp", -- udp / tcp / tls，tls 需要启用下面的两条注释，并同步烧录 CA 证书
     -- sip_tls = {ca_cert = io.readFile("/luadb/sip-ca.pem")}, -- sip项目通用公开 CA 证书
     -- media_encryption = "none", -- 先验收 TLS 信令；服务器启用后显式改为 "sdes" / "dtls-srtp"
-    remote_sip_uri = "sip:"..hmeta.devid().."1".."@cc.luatos.com",
-    target_phone_number = "1xxxxxxxxxx",
-    rtp_port = 40000,
+    remote_sip_uri = "sip:1000@192.168.100.1",
+    target_phone_number = "13800138000",
+    rtp_port = 16000,
     codec = "PCMA", -- 支持 PCMA/PCMU/G729/G722
     -- codecs = { -- 多个 codec 时，按顺序尝试
     --     "PCMU",
