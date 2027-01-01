@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -33,11 +34,19 @@ func tryConnect(
 	signalIn string,
 	attempt int,
 	prevRemoteID string,
+	lanIP net.IP,
 ) (conn *ice.Conn, remoteID string, cleanup func(), err error) {
-	agent, err := ice.NewAgentWithOptions(
+	opts := []ice.AgentOption{
 		ice.WithNetworkTypes([]ice.NetworkType{ice.NetworkTypeUDP4}),
 		ice.WithUrls([]*stun.URI{stunURI}),
-	)
+	}
+	if lanIP != nil {
+		// 只收集内网网卡的 host 候选地址，避免共享网络命名空间里的 WAN 地址泄漏
+		opts = append(opts, ice.WithIPFilter(func(ip net.IP) bool {
+			return ip.Equal(lanIP)
+		}))
+	}
+	agent, err := ice.NewAgentWithOptions(opts...)
 	if err != nil {
 		return nil, "", func() {}, fmt.Errorf("NewAgentWithOptions: %w", err)
 	}
@@ -108,10 +117,11 @@ func tryConnect(
 		cleanup()
 		return nil, "", func() {}, fmt.Errorf("read remote signal: %w", err)
 	}
+	remoteID = remoteMsg.SessionID
 
 	if err := agent.SetRemoteCredentials(remoteMsg.Ufrag, remoteMsg.Pwd); err != nil {
 		cleanup()
-		return nil, "", func() {}, fmt.Errorf("SetRemoteCredentials: %w", err)
+		return nil, remoteID, func() {}, fmt.Errorf("SetRemoteCredentials: %w", err)
 	}
 	for idx, line := range remoteMsg.Candidates {
 		log.Printf("attempt %d remote candidate %d: %s", attempt, idx, line)
@@ -136,7 +146,7 @@ func tryConnect(
 	}
 	if err != nil {
 		cleanup()
-		return nil, "", func() {}, fmt.Errorf("%s connect: %w", role, err)
+		return nil, remoteID, func() {}, fmt.Errorf("%s connect: %w", role, err)
 	}
 
 	log.Print("GetSelectedCandidatePair")
@@ -151,7 +161,7 @@ func tryConnect(
 		_ = conn.Close()
 		origCleanup()
 	}
-	return conn, remoteMsg.SessionID, cleanup, nil
+	return conn, remoteID, cleanup, nil
 }
 
 func readRemoteSignalFresh(ctx context.Context, path string, prevID string) (signalMsg, error) {
@@ -188,7 +198,16 @@ func main() {
 	signalOut := flag.String("signal-out", "", "write local signal JSON to file (empty = stdout)")
 	signalIn := flag.String("signal-in", "-", "read remote signal JSON from file (- = stdin)")
 	interval := flag.Duration("interval", time.Second, "client send interval")
+	lanIP := flag.String("lan-ip", "", "only gather host candidates on this private IP")
 	flag.Parse()
+
+	var localIP net.IP
+	if *lanIP != "" {
+		localIP = net.ParseIP(*lanIP)
+		if localIP == nil {
+			log.Fatalf("invalid lan-ip: %s", *lanIP)
+		}
+	}
 
 	log.Print("app start run ", *role)
 
@@ -213,8 +232,12 @@ func main() {
 			*signalIn,
 			attempt,
 			lastRemoteID,
+			localIP,
 		)
 		cancel()
+		if remoteID != "" {
+			lastRemoteID = remoteID
+		}
 
 		if err != nil {
 			log.Printf("attempt %d failed: %v, retrying...", attempt, err)
@@ -226,7 +249,6 @@ func main() {
 			}
 		}
 
-		lastRemoteID = remoteID
 		if *role == "client" {
 			runClient(ctx, conn, *interval)
 		} else {
