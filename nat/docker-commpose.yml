@@ -1,0 +1,107 @@
+services:
+  stun-server:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    networks:
+      wan_net:
+        ipv4_address: 172.30.0.100
+    init: true
+    working_dir: /app
+    volumes:
+      - ./:/app
+    ports:
+      - "3478:3478/udp"
+    command: >
+      sh -c '/app/build/stun'
+    restart: unless-stopped
+  nat-a:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    cap_add: [NET_ADMIN]
+    init: true
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    command: >
+      sh -c '
+      WAN_IF=$(ip -o -4 addr show | awk "/172\.30\.0\./ {print \$2; exit}");
+      LAN_IF=$(ip -o -4 addr show | awk "/10\.10\.1\./ {print \$2; exit}");
+      iptables -t nat -A POSTROUTING -s 10.10.1.0/24 -o "$$WAN_IF" -j MASQUERADE &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -m state --state RELATED,ESTABLISHED -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$WAN_IF" -j ACCEPT &&
+      exec sleep infinity'
+    networks:
+      wan_net:
+        ipv4_address: 172.30.0.10
+      lan_a:
+        ipv4_address: 10.10.1.254
+    restart: unless-stopped
+  nat-b:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    cap_add: [NET_ADMIN]
+    init: true
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    command: >
+      sh -c '
+      WAN_IF=$(ip -o -4 addr show | awk "/172\.30\.0\./ {print \$2; exit}");
+      LAN_IF=$(ip -o -4 addr show | awk "/10\.10\.2\./ {print \$2; exit}");
+      iptables -t nat -A POSTROUTING -s 10.10.2.0/24 -o "$$WAN_IF" -j MASQUERADE &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -m state --state RELATED,ESTABLISHED -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$WAN_IF" -j ACCEPT &&
+      exec sleep infinity'
+    networks:
+      wan_net:
+        ipv4_address: 172.30.0.20
+      lan_b:
+        ipv4_address: 10.10.2.254
+    restart: unless-stopped
+  peer-a:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    depends_on: [nat-a]
+    cap_add: [NET_ADMIN]
+    init: true
+    dns: [223.5.5.5, 223.6.6.6]
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: >
+      sh -c "ip route replace default via 10.10.1.254 &&
+      mkdir -p /app/.signal &&
+      rm -f /app/.signal/server.json &&
+      exec /app/build/ice -role=server -stun=stun:172.30.0.100:3478 -signal-out=/app/.signal/server.json -signal-in=/app/.signal/client.json"
+    networks:
+      lan_a:
+        ipv4_address: 10.10.1.2
+    restart: unless-stopped
+  peer-b:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    depends_on: [nat-b]
+    cap_add: [NET_ADMIN]
+    init: true
+    dns: [223.5.5.5, 223.6.6.6]
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: >
+      sh -c "ip route replace default via 10.10.2.254 &&
+      mkdir -p /app/.signal &&
+      rm -f /app/.signal/client.json &&
+      exec /app/build/ice -role=client -stun=stun:172.30.0.100:3478 -signal-out=/app/.signal/client.json -signal-in=/app/.signal/server.json -interval=1s"
+    networks:
+      lan_b:
+        ipv4_address: 10.10.2.2
+    restart: unless-stopped
+networks:
+  wan_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  lan_a:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.10.1.0/24
+  lan_b:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.10.2.0/24
