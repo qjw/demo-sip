@@ -1,0 +1,23 @@
+services:
+  server:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    networks:
+      wan_net:
+        # 固定 WAN 侧 IP，供 peer-a / peer-b 作为 STUN 地址访问
+        ipv4_address: 172.30.0.100
+    # 启用 PID 1 init 进程，回收僵尸子进程并正确转发信号
+    init: true
+    cap_add: [NET_ADMIN]
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: >
+      sh -c 'exec sleep infinity'
+    restart: unless-stopped
+
+networks:
+  wan_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

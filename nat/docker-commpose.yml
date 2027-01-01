@@ -8,51 +8,54 @@ services:
         ipv4_address: 172.30.0.100
     # 启用 PID 1 init 进程，回收僵尸子进程并正确转发信号
     init: true
+    cap_add: [NET_ADMIN]
+    depends_on: [nat-a]
     working_dir: /app
     volumes:
       - ./:/app
     ports:
       - "3478:3478/udp"
     command: >
-      sh -c '/app/build/stun'
+      sh -c '
+      ip route replace default via 172.30.0.10 &&
+      exec /app/build/stun'
     restart: unless-stopped
 
   # 完全圆锥型 NAT (Full Cone NAT):
   # 10.10.1.2:P <-> 172.30.0.10:P，端口一一对应且不受目的地址影响，
   # 外部任意主机发往 172.30.0.10:P 的数据包都会被转发到 10.10.1.2:P。
-  # peer-a 与 nat-a 共享网络命名空间，LAN 侧用 veth 对模拟，
-  # 避免 Docker 宿主机网桥的 MASQUERADE 改写源 IP 破坏 ICE 连通性检查。
   nat-a:
     image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
-    # 需要 NET_ADMIN 权限以创建 veth、配置 IP/路由和写入 iptables 规则
+    # 需要 NET_ADMIN 权限以配置 iptables 规则
     cap_add: [NET_ADMIN]
     init: true
     sysctls:
       # 开启内核 IPv4 转发，允许接口间路由/转发数据包
       net.ipv4.ip_forward: "1"
-      # 创建一对虚拟以太网接口 veth-lan 与 veth-nat，模拟 LAN 侧链路
-      # 为 veth-lan 配置 peer-a 侧的局域网 IP（与 -lan-ip=10.10.1.2 对应）
-      # 为 veth-nat 配置网关地址（与静态路由下一跳对应）
-      # 添加前往对端内网 10.10.2.0/24 的静态路由（注意：此拓扑下实际走 WAN 侧 DNAT/SNAT）
-      # 入站 DNAT：WAN_IF 上发往 172.30.0.10 的所有 UDP 包改写目标为 10.10.1.2（保留端口）
-      # 出站 SNAT：来自 10.10.1.2 且从 WAN_IF 出去的 UDP 包源 IP 固定为 172.30.0.10
-      # 放行出站 UDP 转发规则（veth-lan -> WAN_IF）
-      # 放行入站 UDP 转发规则（WAN_IF -> veth-lan）
     command: >
       sh -c '
       WAN_IF=$(ip -o -4 addr show | awk "/172\.30\.0\./ {print \$2; exit}") &&
-      ip link add veth-lan type veth peer name veth-nat &&
-      ip link set veth-lan up &&
-      ip link set veth-nat up &&
-      ip addr add 10.10.1.2/24 dev veth-lan &&
-      ip addr add 10.10.1.254/24 dev veth-nat &&
-      ip route add 10.10.2.0/24 via 10.10.1.254 &&
+      LAN_IF=$(ip -o -4 addr show | awk "/10\.10\.1\./ {print \$2; exit}") &&
+      iptables -t nat -A PREROUTING -i "$$WAN_IF" -d 172.30.0.10 -p tcp -j DNAT --to-destination 10.10.1.2 &&
       iptables -t nat -A PREROUTING -i "$$WAN_IF" -d 172.30.0.10 -p udp -j DNAT --to-destination 10.10.1.2 &&
+      iptables -t nat -A POSTROUTING -s 10.10.1.2 -o "$$WAN_IF" -p tcp -j SNAT --to-source 172.30.0.10 &&
       iptables -t nat -A POSTROUTING -s 10.10.1.2 -o "$$WAN_IF" -p udp -j SNAT --to-source 172.30.0.10 &&
-      iptables -A FORWARD -i veth-lan -o "$$WAN_IF" -s 10.10.1.2 -p udp -j ACCEPT &&
-      iptables -A FORWARD -i "$$WAN_IF" -o veth-lan -d 10.10.1.2 -p udp -j ACCEPT &&
+      iptables -t nat -A POSTROUTING -s 10.10.1.2 -o "$$WAN_IF" -p icmp -j SNAT --to-source 172.30.0.10 &&
+      iptables -t nat -A POSTROUTING -s 10.10.1.2 -o "$$LAN_IF" -j SNAT --to-source 10.10.1.254 &&
+      iptables -t nat -A POSTROUTING -s 172.30.0.100 -o "$$LAN_IF" -j SNAT --to-source 10.10.1.254 &&
+      iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$LAN_IF" -s 10.10.1.2 -j ACCEPT &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -s 172.30.0.100 -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$WAN_IF" -s 10.10.1.2 -p tcp -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$WAN_IF" -s 10.10.1.2 -p udp -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$WAN_IF" -s 10.10.1.2 -p icmp -j ACCEPT &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -d 10.10.1.2 -p tcp -j ACCEPT &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -d 10.10.1.2 -p udp -j ACCEPT &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -d 10.10.1.2 -p icmp -j ACCEPT &&
       exec sleep infinity'
     networks:
+      local1:
+        ipv4_address: 10.10.1.254
       wan_net:
         # nat-a 在 WAN 侧的公网模拟 IP
         ipv4_address: 172.30.0.10
@@ -65,29 +68,28 @@ services:
     init: true
     sysctls:
       net.ipv4.ip_forward: "1"
-      # 创建模拟 LAN 侧的 veth 对
-      # 配置 peer-b 侧局域网 IP（与 -lan-ip=10.10.2.2 对应）
-      # 添加前往 10.10.1.0/24 的静态路由
-      # 配置网关侧 IP
-      # 入站 DNAT：发往 172.30.0.20 的 UDP 包转发到 10.10.2.2
-      # 出站 SNAT：10.10.2.2 出站 UDP 包源地址改写为 172.30.0.20
-      # 放行 LAN -> WAN 的 UDP 转发
-      # 放行 WAN -> LAN 的 UDP 转发
     command: >
       sh -c '
       WAN_IF=$(ip -o -4 addr show | awk "/172\.30\.0\./ {print \$2; exit}") &&
-      ip link add veth-lan type veth peer name veth-nat &&
-      ip link set veth-lan up &&
-      ip link set veth-nat up &&
-      ip addr add 10.10.2.2/24 dev veth-lan &&
-      ip addr add 10.10.2.254/24 dev veth-nat &&
-      ip route add 10.10.1.0/24 via 10.10.2.254 &&
+      LAN_IF=$(ip -o -4 addr show | awk "/10\.10\.2\./ {print \$2; exit}") &&
+      iptables -t nat -A PREROUTING -i "$$WAN_IF" -d 172.30.0.20 -p tcp -j DNAT --to-destination 10.10.2.2 &&
       iptables -t nat -A PREROUTING -i "$$WAN_IF" -d 172.30.0.20 -p udp -j DNAT --to-destination 10.10.2.2 &&
+      iptables -t nat -A POSTROUTING -s 10.10.2.2 -o "$$WAN_IF" -p tcp -j SNAT --to-source 172.30.0.20 &&
       iptables -t nat -A POSTROUTING -s 10.10.2.2 -o "$$WAN_IF" -p udp -j SNAT --to-source 172.30.0.20 &&
-      iptables -A FORWARD -i veth-lan -o "$$WAN_IF" -s 10.10.2.2 -p udp -j ACCEPT &&
-      iptables -A FORWARD -i "$$WAN_IF" -o veth-lan -d 10.10.2.2 -p udp -j ACCEPT &&
+      iptables -t nat -A POSTROUTING -s 10.10.2.2 -o "$$WAN_IF" -p icmp -j SNAT --to-source 172.30.0.20 &&
+      iptables -t nat -A POSTROUTING -s 10.10.2.2 -o "$$LAN_IF" -j SNAT --to-source 10.10.2.254 &&
+      iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$LAN_IF" -s 10.10.2.2 -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$WAN_IF" -s 10.10.2.2 -p tcp -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$WAN_IF" -s 10.10.2.2 -p udp -j ACCEPT &&
+      iptables -A FORWARD -i "$$LAN_IF" -o "$$WAN_IF" -s 10.10.2.2 -p icmp -j ACCEPT &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -d 10.10.2.2 -p tcp -j ACCEPT &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -d 10.10.2.2 -p udp -j ACCEPT &&
+      iptables -A FORWARD -i "$$WAN_IF" -o "$$LAN_IF" -d 10.10.2.2 -p icmp -j ACCEPT &&
       exec sleep infinity'
     networks:
+      local2:
+        ipv4_address: 10.10.2.254
       wan_net:
         # nat-b 在 WAN 侧的公网模拟 IP
         ipv4_address: 172.30.0.20
@@ -98,14 +100,17 @@ services:
     image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
     # 确保 nat-a 先启动并完成网络初始化
     depends_on: [nat-a]
-    # 与 nat-a 共享同一网络命名空间，直接复用其网卡、IP 与 iptables 规则
-    network_mode: service:nat-a
+    cap_add: [NET_ADMIN]
+    networks:
+      local1:
+        ipv4_address: 10.10.1.2
     init: true
     working_dir: /app
     volumes:
       - ./:/app
     command: >
-      sh -c "mkdir -p /app/.signal &&
+      sh -c "ip route replace default via 10.10.1.254 &&
+      mkdir -p /app/.signal &&
       rm -f /app/.signal/server.json &&
       exec /app/build/ice -role=server -stun=stun:172.30.0.100:3478 -lan-ip=10.10.1.2 -signal-out=/app/.signal/server.json -signal-in=/app/.signal/client.json"
     restart: unless-stopped
@@ -114,22 +119,42 @@ services:
   peer-b:
     image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
     depends_on: [nat-b]
-    # 与 nat-b 共享同一网络命名空间
-    network_mode: service:nat-b
+    cap_add: [NET_ADMIN]
+    networks:
+      local2:
+        ipv4_address: 10.10.2.2
     init: true
     working_dir: /app
     volumes:
       - ./:/app
     command: >
-      sh -c "mkdir -p /app/.signal &&
+      sh -c "ip route replace default via 10.10.2.254 &&
+      mkdir -p /app/.signal &&
       rm -f /app/.signal/client.json &&
       exec /app/build/ice -role=client -stun=stun:172.30.0.100:3478 -lan-ip=10.10.2.2 -signal-out=/app/.signal/client.json -signal-in=/app/.signal/server.json -interval=1s"
     restart: unless-stopped
 
 networks:
+  # 模拟局域网 1（peer-a + nat-a）
+  local1:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.10.1.0/24
+  # 模拟局域网 2（peer-b + nat-b）
+  local2:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.10.2.0/24
   # 模拟公网/骨干网桥接网络
   wan_net:
     driver: bridge
+    driver_opts:
+      # 关闭 Docker 在宿主机上为 wan_net 自动添加的 MASQUERADE：
+      # 否则 nat-a/nat-b DNAT 到 local1/local2 的 UDP 包经过宿主机网桥时，
+      # 源 IP 会被改写成 10.10.1.1 / 10.10.2.1，导致 ICE 无法匹配 srflx 远端候选。
+      com.docker.network.bridge.enable_ip_masquerade: "false"
     ipam:
       config:
         - subnet: 172.30.0.0/24

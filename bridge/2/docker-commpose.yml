@@ -1,0 +1,98 @@
+services:
+  # server1: 所有 IPv4 流量(TCP/UDP/ICMP)经 server2 出去，发往 server2 自身(10.10.1.100)的流量直连终止
+  server1:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    depends_on: [server2]
+    networks:
+      local1:
+        ipv4_address: 10.10.1.2
+    init: true
+    cap_add: [NET_ADMIN]
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: >
+      sh -c '
+      LAN_IF=$$(ip -o -4 addr show | awk "/10\.10\.1\./ {print \$$2; exit}") &&
+      ip route replace default via 10.10.1.100 dev "$$LAN_IF" &&
+      exec sleep infinity'
+    restart: unless-stopped
+
+  # server2: 转发 local1(LAN口) 进入的所有流量到 server3，发往 server3 自身(10.10.2.100)的流量直连终止
+  server2:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    depends_on: [server3]
+    networks:
+      local1:
+        ipv4_address: 10.10.1.100
+      local2:
+        ipv4_address: 10.10.2.2
+    init: true
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    working_dir: /app
+    volumes:
+      - ./:/app
+    # 让 server2 自身产生的流量默认走 server3，而不是 Docker 自动为 local2 配的网关 10.10.2.1
+    # 显式放行从 LAN 口进、uplink 口出的 TCP/UDP/ICMP 转发；-I 插到链首以优先于 DROP/隔离规则，分三条写便于对应"三种协议都要过"
+    # 放行回程：从 server3 回来的已建立连接响应（ESTABLISHED）及关联报文（RELATED，如 ICMP Time Exceeded，traceroute 依赖它）
+    # 出 local2 前把来自 10.10.1.0/24 的源 IP 改成 server2 的 10.10.2.2。
+    # server3 及外部都没有回 10.10.1.0/24 的路由，不改源则回包有去无回；改后回包到 server2，由 conntrack 自动反翻译给 10.10.1.2
+    command: >
+      sh -c '
+      LAN_IF=$$(ip -o -4 addr show | awk "/10\.10\.1\./ {print \$$2; exit}") &&
+      UPLINK_IF=$$(ip -o -4 addr show | awk "/10\.10\.2\./ {print \$$2; exit}") &&
+      ip route replace default via 10.10.2.100 dev "$$UPLINK_IF" &&
+      iptables -I FORWARD 1 -i "$$LAN_IF" -o "$$UPLINK_IF" -p tcp -j ACCEPT &&
+      iptables -I FORWARD 2 -i "$$LAN_IF" -o "$$UPLINK_IF" -p udp -j ACCEPT &&
+      iptables -I FORWARD 3 -i "$$LAN_IF" -o "$$UPLINK_IF" -p icmp -j ACCEPT &&
+      iptables -I FORWARD 4 -i "$$UPLINK_IF" -o "$$LAN_IF" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
+      iptables -t nat -A POSTROUTING -s 10.10.1.0/24 -o "$$UPLINK_IF" -j MASQUERADE &&
+      exec sleep infinity'
+    restart: unless-stopped
+
+  # server3: 转发 local2(LAN口) 进入的所有流量，经 wan_net(WAN口) 出去
+  server3:
+    image: ${ICE_IMAGE:-ccr.ccs.tencentyun.com/kingqiu/ice-nat:trixie}
+    networks:
+      local2:
+        ipv4_address: 10.10.2.100
+      wan_net:
+        ipv4_address: 172.30.0.2
+    init: true
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: >
+      sh -c '
+      LAN_IF=$$(ip -o -4 addr show | awk "/10\.10\.2\./ {print \$$2; exit}") &&
+      WAN_IF=$$(ip -o -4 addr show | awk "/172\.30\.0\./ {print \$$2; exit}") &&
+      ip route replace default via 172.30.0.1 dev "$$WAN_IF" &&
+      iptables -I FORWARD 1 -i "$$LAN_IF" -o "$$WAN_IF" -p tcp -j ACCEPT &&
+      iptables -I FORWARD 2 -i "$$LAN_IF" -o "$$WAN_IF" -p udp -j ACCEPT &&
+      iptables -I FORWARD 3 -i "$$LAN_IF" -o "$$WAN_IF" -p icmp -j ACCEPT &&
+      iptables -I FORWARD 4 -i "$$WAN_IF" -o "$$LAN_IF" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT &&
+      iptables -t nat -A POSTROUTING -s 10.10.2.0/24 -o "$$WAN_IF" -j MASQUERADE &&
+      exec sleep infinity'
+    restart: unless-stopped
+
+networks:
+  local1:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.10.1.0/24
+  local2:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.10.2.0/24
+  wan_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
